@@ -10,17 +10,17 @@ Early development, used on one real library. There are 29 tools; results are pag
 
 | Area | Tools |
 | --- | --- |
-| Check everything | `check_sync_status` (read-only; names the tool that fixes each difference) |
+| Check everything | `check_sync_status` (read-only: tracks, playlist contents, order and repeats, files, and cues, including cues only in Serato; says how to fix each difference) |
 | Read and search | `load_apple_music_library` (live from the Music app, or an XML), `get_playlist_tracks`, `load_rekordbox_library`, `search_tracks`, `get_track_cues`, `find_tracks_without_cues` (the last three read the live database, or a loaded XML export if it can't be read) |
 | Compare and audit | `compare_libraries`, `list_library_differences`, `find_missing_files`, `compare_cues`, `audit_music_library` |
 | Cues to Serato | `sync_cues_to_serato` writes Rekordbox's cues into MP3 and WAV tags; Rekordbox wins |
-| Cues in Rekordbox | `copy_serato_cues_to_rekordbox` (Serato's hot cues, only into tracks with none in Rekordbox), `set_default_cue` (hot cue A at 0:00 on tracks with no cue in Rekordbox, once their files are confirmed to have no Serato cues), `duplicate_memory_cues_to_hot_cues` |
+| Cues in Rekordbox | `copy_serato_cues_to_rekordbox` (Serato's hot cues, only into tracks with none in Rekordbox; says what to check by hand if it used estimated timing), `set_default_cue` (hot cue A at 0:00 on tracks with no cue in Rekordbox, once their files are confirmed to have no Serato cues), `duplicate_memory_cues_to_hot_cues`. The first two can be limited to a few tracks for a trial |
 | Playlists | `sync_playlists_to_rekordbox` (updates existing playlists), `export_playlists_for_rekordbox` (XML import, for new tracks and playlists) |
 | Repairs | `fix_moved_files_in_rekordbox`, `report_stale_duplicates`, `create_review_playlists`, `clean_up_stale_duplicates` |
 | Undo | six `undo_*` tools, one for each writer above except the XML export |
 | Experimental | `analyze_beatgrid`: read-only BPM and first-beat estimate, not accurate enough yet to write grids from |
 
-Not built: merging Serato cues into tracks that already have Rekordbox cues, copying cue colors, names or loops from Serato, M4A, AIFF and FLAC cues (skipped), tag editing and Serato crates. The [roadmap](docs/ROADMAP.md) has what's done, what's unverified in the real apps and what's next.
+Not built: merging Serato cues into tracks that already have Rekordbox cues, copying cue colors, names or loops from Serato, M4A, AIFF and FLAC cues (skipped), tag editing, and reading or writing Serato's playlists and crates. The [roadmap](docs/ROADMAP.md) has what's done, what's unverified in the real apps and what's next.
 
 ## Setup
 
@@ -36,7 +36,7 @@ Optional extras:
 - **Rekordbox database** (needed to write to it, and to read it live): run `brew install sqlcipher`, then `make setup-db`.
 - **Beatgrid analysis:** `.venv/bin/pip install -e ".[beatgrid]"`. `make eval-beatgrid ARGS="<music folder> --limit 100"` scores it against Serato's grids.
 
-The Rekordbox XML export (**File → Export Collection in xml format**) is only needed for the XML tools and as a fallback.
+A Rekordbox XML export (**File → Export Collection in xml format**) is only needed by `compare_libraries`, `list_library_differences`, `find_missing_files` and `export_playlists_for_rekordbox`, and as a fallback when the database can't be read.
 
 ### Use it from Claude Code
 
@@ -59,6 +59,8 @@ Set `OPENAI_API_KEY` in your shell or in `.env` (ignored by git, but Dropbox wil
 > Load my Apple Music library and tell me which tracks are in no playlist.
 
 > Do a dry run of sync_cues_to_serato and show me which files would change.
+
+> Dry run copying Serato's cues to Rekordbox for two or three tracks, and show me the cue times.
 
 ## Safety
 
