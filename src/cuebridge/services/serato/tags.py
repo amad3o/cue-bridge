@@ -15,10 +15,12 @@ from mutagen.wave import WAVE
 from cuebridge.services.rekordbox.service import LibraryError
 from cuebridge.services.serato.markers import (
     DESCRIPTION,
+    LEGACY_CUE_SLOTS,
     LEGACY_DESCRIPTION,
     CueEntry,
     Entry,
     MarkersError,
+    decode_legacy_cues,
     decode_markers2,
 )
 
@@ -119,6 +121,48 @@ def why_it_may_have_cues(path: str | None) -> str | None:
         return "its tags couldn't be read"
 
     return HAS_CUES if any(isinstance(e, CueEntry) for e in entries) else None
+
+
+class NoCueTag(UnsupportedFileError):
+    """The file has no Serato cue tag of either kind."""
+
+
+def read_cue_slots(path: str | Path) -> dict[int, int]:
+    """Slot to ms for the file's hot cues, only when that is certainly all of them.
+
+    For deciding what was added or deleted, where a cue that silently went unread would look deleted. So anything
+    doubtful raises UnsupportedFileError: no tag, a cue that can't be decoded, a repeated slot, or an older tag
+    (which Serato also reads) that disagrees about the first five slots. Messages leave out file names, so they can
+    be counted.
+    """
+    try:
+        tags = load_id3(path)
+        frames = tags.getall(_FRAME_KEY) if tags is not None else []
+        legacy = tags.getall(f"GEOB:{LEGACY_DESCRIPTION}") if tags is not None else []
+
+        if not frames:
+            if legacy:
+                raise UnsupportedFileError("it has only Serato's older cue tag, which can't be read yet")
+
+            raise NoCueTag("no Serato cue tag")
+
+        entries = decode_markers2(frames[0].data)
+        older = {c.index: c.position_ms for c in decode_legacy_cues(legacy[0].data)} if legacy else None
+    except UnsupportedFileError:
+        raise
+    except Exception:  # a broken or unusual tag is doubt, never "no cues"
+        raise UnsupportedFileError("its Serato tags couldn't be read") from None
+
+    cues = [e for e in entries if isinstance(e, CueEntry)]
+    slots = {c.index: c.position_ms for c in cues}
+
+    if len(slots) != len(cues) or any(not isinstance(e, CueEntry) and e.name == "CUE" for e in entries):
+        raise UnsupportedFileError("a Serato cue in it can't be read")
+
+    if older is not None and older != {s: ms for s, ms in slots.items() if s < LEGACY_CUE_SLOTS}:
+        raise UnsupportedFileError("its two Serato cue tags disagree")
+
+    return slots
 
 
 def read_first_beat(path: str | Path) -> tuple[float, float] | None:

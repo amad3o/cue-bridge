@@ -21,6 +21,7 @@ class CueSource:
     notes: list[str]
     from_xml: bool
     playlisted: set[str] | None = None  # IDs of tracks in a real playlist (known when read from the database)
+    incomplete: frozenset[str] = frozenset()  # IDs of tracks with a database cue that was left out
 
 
 def read_cue_source(choice: str = "auto", database_path: str | None = None) -> CueSource:
@@ -54,7 +55,10 @@ def read_cue_source(choice: str = "auto", database_path: str | None = None) -> C
 
             playlisted = {c for p in snapshot.playlists if p.is_plain for c in p.content_ids}
 
-            return CueSource(library.tracks, library.tracks_by_id, "Rekordbox's database (live)", notes, False, playlisted)
+            return CueSource(
+                library.tracks, library.tracks_by_id, "Rekordbox's database (live)", notes, False, playlisted,
+                frozenset(library.incomplete_tracks),
+            )
         except Exception as error:
             if choice == "database":
                 raise ToolError(f"Could not read Rekordbox's database: {error}") from None

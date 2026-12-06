@@ -29,17 +29,19 @@ class DuplicationResult:
     overflow: tuple[Cue, ...]
 
 
-def plan_memory_to_hot(cues: list[Cue], max_slots: int = MAX_HOT_CUE_SLOTS) -> DuplicationResult:
+def plan_memory_to_hot(
+    cues: list[Cue], max_slots: int = MAX_HOT_CUE_SLOTS, reserved: frozenset[int] = frozenset()
+) -> DuplicationResult:
     """Pick a free hot cue slot for each memory cue that has no hot cue yet.
 
     - Memory cues are handled in time order and take the lowest free slot.
-    - Slots used by hot cues and hot loops are never reused.
+    - Slots used by hot cues and hot loops are never reused, nor are `reserved` ones.
     - A memory cue is skipped if a hot cue is already at its exact time, which
       also makes running this twice a no-op.
     - Loops are left alone, and so are memory cues at a time another memory cue
       already took.
     """
-    taken = {c.cueIndex for c in cues if c.cueType in ("hotcue", "loop") and c.cueIndex is not None}
+    taken = {c.cueIndex for c in cues if c.cueType in ("hotcue", "loop") and c.cueIndex is not None} | set(reserved)
     covered = {c.timeMs for c in cues if c.cueType == "hotcue"}
 
     assignments: list[HotCueAssignment] = []

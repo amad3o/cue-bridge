@@ -5,7 +5,8 @@ from pathlib import Path
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from cuebridge.services.compare import cue_compare
+from cuebridge.services.compare import cue_compare, two_way_report
+from cuebridge.services.cues import settle, sync_record
 from cuebridge.services.reports import library_reports
 from cuebridge.services.reports.library_queries import format_time
 from cuebridge.services.serato import sync as serato_sync
@@ -18,6 +19,35 @@ from cuebridge.tools.common import (
 from cuebridge.tools.cue_source import read_cue_source
 
 COMPARE_SHOW = ("differences", "differs", "rekordbox_only", "serato_only", "skipped", "match", "all")
+
+
+# Nothing to act on in these, so they get a short row: a long list of full rows is mostly paid for again and again.
+BRIEF_STATUSES = (cue_compare.MATCH, cue_compare.NO_CUES)
+
+
+def _compared_row(item) -> dict:
+    row = {"trackId": item.track_id, "title": item.title, "artist": item.artist, "status": item.status}
+
+    if item.status in BRIEF_STATUSES:
+        if item.reason:
+            row["note"] = item.reason
+
+        if item.rekordbox_cues:
+            row["cues"] = item.rekordbox_cues
+
+        return row
+
+    return {
+        **row,
+        "file": str(item.path) if item.path else None,
+        "note": item.reason,
+        "rekordboxCues": item.rekordbox_cues,
+        "seratoCues": item.serato_cues,
+        "differences": [
+            {"slot": d.slot, "kind": d.kind, "rekordbox": d.rekordbox, "serato": d.serato, "deltaMs": d.delta_ms}
+            for d in item.differences
+        ],
+    }
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -46,7 +76,10 @@ def compare_cues(
     differs, has cues only in Rekordbox, or only in Serato), or one of "differs",
     "rekordbox_only", "serato_only", "skipped" (files that couldn't be read, with
     why), "match", or "all". The counts always cover every track compared. Results
-    are paged with `limit` and `offset`.
+    are paged with `limit` and `offset`. A track that matches, or has no cues in
+    either, gets a short row (get_track_cues with its trackId gives its file and
+    cues). When the summary says only part of the list is here, tell the user how
+    many you listed out of how many.
 
     Rekordbox's cues come from its live database when it can be read (see
     `cue_source`, as in sync_cues_to_serato). Tracks with cues in Rekordbox are
@@ -107,27 +140,16 @@ def compare_cues(
         "total": len(matching),
         "returned": len(page),
         "hasMore": offset + len(page) < len(matching),
-        "tracks": [
-            {
-                "trackId": i.track_id,
-                "title": i.title,
-                "artist": i.artist,
-                "file": str(i.path) if i.path else None,
-                "status": i.status,
-                "note": i.reason,
-                "rekordboxCues": i.rekordbox_cues,
-                "seratoCues": i.serato_cues,
-                "differences": [
-                    {"slot": d.slot, "kind": d.kind, "rekordbox": d.rekordbox, "serato": d.serato, "deltaMs": d.delta_ms}
-                    for d in i.differences
-                ],
-            }
-            for i in page
-        ],
+        "tracks": [_compared_row(i) for i in page],
         "summary": (
             f"Compared {len(comparison.items)} tracks: {counts[cue_compare.MATCH]} match, {counts[cue_compare.DIFFERS]} differ, "
             f"{counts[cue_compare.REKORDBOX_ONLY]} have cues only in Rekordbox, {counts[cue_compare.SERATO_ONLY]} only in Serato, "
             f"{counts[cue_compare.SKIPPED]} skipped. Nothing was changed."
+            + (
+                f" This result lists only {len(page)} of the {len(matching)} tracks asked for (from offset {offset}); "
+                "the counts cover all of them."
+                if len(page) < len(matching) else ""
+            )
             + (
                 f" sync_cues_to_serato would rewrite Serato's cues on {counts[cue_compare.DIFFERS] + counts[cue_compare.REKORDBOX_ONLY]} of "
                 "these tracks (Rekordbox wins, so Serato-only cues on them are removed)."
@@ -137,6 +159,406 @@ def compare_cues(
                 f" The {counts[cue_compare.SERATO_ONLY]} Serato-only tracks have no Rekordbox cues, so the sync leaves them alone."
                 if counts[cue_compare.SERATO_ONLY] else ""
             )
+        ),
+    }
+
+
+TWO_WAY_SHOW = ("needs_choice", "changes", "no_serato_tag", "unreadable", "agree", "no_cues", "serato_only_kept", "all")
+
+
+def _two_way_report(use_apple_music_paths: bool, playlisted_only: bool, database_path: str | None):
+    """The live database's cues, the saved sync records, and where each track stands."""
+    library = read_cue_source("database", database_path)
+    music = apple_library() if use_apple_music_paths else None
+    moved = (
+        library_reports.moved_file_paths(library_reports.find_missing_rekordbox_files(library.tracks, music))
+        if music
+        else None
+    )
+    tracks = (
+        [t for t in library.tracks if t.cues or t.trackId in library.playlisted or t.trackId in library.incomplete]
+        if playlisted_only
+        else list(library.tracks)
+    )
+    records = sync_record.load_records()
+
+    return library, records, two_way_report.build_report(tracks, records, moved, library.incomplete)
+
+
+def _standing_row(item) -> dict:
+    row = {"trackId": item.track_id, "title": item.title, "artist": item.artist, "status": item.status}
+
+    if item.status in (two_way_report.AGREE, two_way_report.NO_CUES):
+        return row
+
+    if item.reason:
+        row["why"] = item.reason
+
+    if item.pattern:
+        row["pattern"] = item.pattern
+        row["canKeepInSerato"] = item.keepable is not None
+
+    if item.plan:
+        row["timing"] = item.timing
+
+        # Slots are numbered 1-8 here, as on the pads.
+        if item.plan.choices:
+            row["choices"] = [
+                {
+                    "reason": c.reason, "side": c.side, "slot": None if c.slot is None else c.slot + 1,
+                    "rekordboxMs": c.rekordbox_ms, "seratoMs": c.serato_ms,
+                }
+                for c in item.plan.choices
+            ]
+        else:
+            row["changes"] = [
+                {"writesTo": c.side, "kind": c.kind, "slot": c.slot + 1, "ms": c.ms, "checkByHand": c.check_by_hand}
+                for c in item.plan.changes
+            ]
+
+    if item.slot_gaps:
+        row["seratoMinusExpectedMs"] = {slot + 1: gap for slot, gap in item.slot_gaps}
+
+    return row
+
+
+@mcp.tool(annotations=READ_ONLY)
+@translate_errors
+def report_two_way_sync(
+    show: str = "needs_choice",
+    limit: int = 25,
+    offset: int = 0,
+    use_apple_music_paths: bool = True,
+    playlisted_only: bool = True,
+    database_path: str | None = None,
+) -> dict:
+    """Show where a two-way cue sync would stand for each track. Read-only: nothing is changed or remembered.
+
+    Two-way cue syncing isn't built yet: no tool can copy any cue reported here,
+    so don't offer to. Use compare_cues and sync_cues_to_serato for today's
+    one-way sync. The only choice that can be saved is leaving cues only in
+    Serato (keep_serato_only_cues, for rows with canKeepInSerato). A track with
+    no sync record is judged as a first sync: cues that already agree are
+    accepted, and any other difference is a choice. Only hot and memory cue slots and times
+    are looked at, not colors, names, loops in Serato or beatgrids. "Agree" means
+    within the timing tolerance, not that a position was checked in the apps.
+
+    Each track is one of: "agree", "no_cues", "serato_only_kept" (the user chose
+    to keep its extra cues only in Serato, and nothing has changed since), "changes" (could be synced without
+    asking; needs a record), "needs_choice", "no_serato_tag" (cues in Rekordbox,
+    no Serato cue tag in the file) or "unreadable" (with why; never treated as
+    having no cues). `patterns` sorts the tracks that need a choice by what is
+    unexplained. In "same_slot_different_time", seratoMinusExpectedMs says how
+    far apart the two cues in a slot are.
+
+    `show` picks which tracks to list: one of those statuses, or "all". The counts
+    always cover every track looked at. Results are paged with `limit` and
+    `offset`; when the summary says only part of the list is here, tell the user
+    how many you listed out of how many.
+
+    Needs Rekordbox's live database (an XML export isn't used). By default it
+    looks at tracks that are in a playlist or have Rekordbox cues. Reading the
+    files' tags takes a moment for a big library.
+    """
+    if show not in TWO_WAY_SHOW:
+        raise ToolError(f"show must be one of: {', '.join(TWO_WAY_SHOW)}.")
+
+    library, records, report = _two_way_report(use_apple_music_paths, playlisted_only, database_path)
+    matching = sorted(
+        (i for i in report.items if show in ("all", i.status)),
+        key=lambda i: (i.pattern or "", (i.title or "").casefold(), i.track_id),
+    )
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
+    page = matching[offset : offset + limit]
+    counts = report.counts
+
+    return {
+        "cuesFrom": library.label,
+        "cueNotes": library.notes,
+        "tracksLookedAt": len(report.items),
+        "tracksWithASyncRecord": sum(1 for i in report.items if i.track_id in records),
+        "agree": counts[two_way_report.AGREE],
+        "noCues": counts[two_way_report.NO_CUES],
+        "seratoOnlyKept": counts[two_way_report.SERATO_ONLY_KEPT],
+        "canKeepInSerato": sum(1 for i in report.items if i.keepable is not None),
+        "changes": counts[two_way_report.CHANGES],
+        "needsChoice": counts[two_way_report.NEEDS_CHOICE],
+        "noSeratoTag": counts[two_way_report.NO_SERATO_TAG],
+        "unreadable": counts[two_way_report.UNREADABLE],
+        "patterns": dict(report.patterns),
+        "unreadableBecause": dict(report.unreadable_reasons),
+        "shown": show,
+        "total": len(matching),
+        "returned": len(page),
+        "hasMore": offset + len(page) < len(matching),
+        "tracks": [_standing_row(i) for i in page],
+        "summary": (
+            f"Looked at {len(report.items)} tracks: {counts[two_way_report.AGREE]} agree, "
+            f"{counts[two_way_report.NO_CUES]} have no cues, {counts[two_way_report.SERATO_ONLY_KEPT]} keep cues only in "
+            f"Serato by choice, {counts[two_way_report.CHANGES]} have changes that need "
+            f"no choice, {counts[two_way_report.NEEDS_CHOICE]} need a choice, "
+            f"{counts[two_way_report.NO_SERATO_TAG]} have no Serato cue tag and "
+            f"{counts[two_way_report.UNREADABLE]} are unreadable. Nothing was changed or remembered, and no tool can "
+            "copy cues in a two-way sync yet."
+            + (
+                f" This result lists only {len(page)} of the {len(matching)} tracks asked for (from offset {offset}); "
+                "the counts cover all of them."
+                if len(page) < len(matching) else ""
+            )
+        ),
+    }
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False
+    )
+)
+@translate_errors
+def keep_serato_only_cues(
+    dry_run: bool = True,
+    expected_tracks: int | None = None,
+    expected_cues: int | None = None,
+    track_ids: list[str] | None = None,
+    use_apple_music_paths: bool = True,
+    database_path: str | None = None,
+) -> dict:
+    """Remember that some cues should stay only in Serato, for a future two-way sync. No cue is changed.
+
+    For tracks that report_two_way_sync marks canKeepInSerato: their extra cues
+    are in Serato only. This writes ONLY CueBridge's own sync record
+    (~/.cuebridge/sync-record.json): no audio file and nothing in Rekordbox, so
+    neither app has to be closed. Cues are not copied, moved or deleted. The
+    report then stops asking about them, until a kept cue changes or Rekordbox
+    puts a different cue or a loop in its slot.
+
+    sync_cues_to_serato reads this record and leaves those cues in place. A
+    track where Rekordbox gets a cue in the same slot is skipped by it.
+
+    - Call it with dry_run=true first (the default) and show the user the number
+      of tracks and cues, with the track names.
+    - Then, with their go-ahead, call it with dry_run=false and expected_tracks
+      and expected_cues set to the dry run's counts.
+    - A journal is written first and the record is read back;
+      undo_keep_serato_only_cues reverses it.
+
+    `track_ids` limits it to those tracks (IDs from report_two_way_sync); an
+    empty list means none. Without it, every track that can be kept is included.
+    """
+    _, records, report = _two_way_report(use_apple_music_paths, True, database_path)
+    wanted = None if track_ids is None else set(track_ids)
+    items = sorted(
+        (i for i in report.items if i.keepable is not None and (wanted is None or i.track_id in wanted)),
+        key=lambda i: ((i.title or "").casefold(), i.track_id),
+    )
+    # Only the cues this answer is about: ones already kept, and unchanged, aren't counted again.
+    newly = {
+        i.track_id: sorted(
+            set(i.keepable.serato_only) - set(records[i.track_id].serato_only if i.track_id in records else ()),
+            key=lambda c: c.slot,
+        )
+        for i in items
+    }
+    cue_count = sum(len(cues) for cues in newly.values())
+    result = {
+        "dryRun": dry_run,
+        "tracksToRemember": len(items),
+        "cuesToKeepInSeratoOnly": cue_count,
+        "notEligible": sorted(wanted - {i.track_id for i in items}) if wanted is not None else [],
+        "tracks": [
+            {
+                "trackId": i.track_id, "title": i.title, "artist": i.artist,
+                "cues": [f"slot {c.slot + 1}: {format_time(c.serato_ms)}" for c in newly[i.track_id]],
+            }
+            for i in items[:100]
+        ],
+    }
+    listed = f" This result lists only 100 of the {len(items)} tracks." if len(items) > 100 else ""
+
+    if not items:
+        result["summary"] = "No track can be settled by keeping cues only in Serato. Nothing was saved."
+        return result
+
+    if dry_run:
+        result["summary"] = (
+            f"Would remember to keep {cue_count} cue(s) on {len(items)} track(s) only in Serato. Only CueBridge's sync "
+            "record would be written; no cue changes. sync_cues_to_serato leaves these cues "
+            f"in place. Nothing has been saved.{listed}"
+        )
+        return result
+
+    if (expected_tracks, expected_cues) != (len(items), cue_count):
+        raise ToolError(
+            f"This would remember {cue_count} cue(s) on {len(items)} track(s), but expected_tracks was "
+            f"{expected_tracks!r} and expected_cues {expected_cues!r}. Run a dry run, show the user, and pass its counts."
+        )
+
+    journal = sync_record.apply_changes({i.track_id: i.keepable for i in items})
+    result["journal"] = str(journal)
+    result["summary"] = (
+        f"Saved and read back: {cue_count} cue(s) on {len(items)} track(s) will be kept only in Serato. No cue was "
+        f"changed. To reverse this, call undo_keep_serato_only_cues (journal: {journal}).{listed}"
+    )
+    return result
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False
+    )
+)
+@translate_errors
+def settle_two_way_choices_with_rekordbox(
+    track_ids: list[str],
+    dry_run: bool = True,
+    expected_files: int | None = None,
+    use_apple_music_paths: bool = True,
+    database_path: str | None = None,
+) -> dict:
+    """Answer "Rekordbox wins" for tracks that report_two_way_sync says need a choice.
+
+    For each listed track, Serato's cues are made to match Rekordbox's: the
+    audio file's Serato tag is rewritten (the same writer, safeguards and
+    timing correction as sync_cues_to_serato), and any Serato cue Rekordbox
+    lacks is removed, including one the user earlier chose to keep only in
+    Serato. Nothing in Rekordbox is written. Afterwards the track's sync record
+    is saved, but only if the file, read back, now agrees with Rekordbox; if
+    not, the track stays reported and nothing is remembered.
+
+    "Serato wins" is not available here: writing Serato's cues into a Rekordbox
+    track that already has cues isn't built.
+
+    `track_ids` is required, from report_two_way_sync; an empty list means no
+    tracks, and a track that doesn't need a choice is left out (notEligible).
+
+    - Call it with dry_run=true first (the default). Tell the user which Serato
+      cues would be removed or moved, and any track with a timing correction
+      that isn't verified (CHECK BY HAND).
+    - With their go-ahead, call it with dry_run=false and expected_files set to
+      the dry run's filesToChange. Serato DJ Pro must be closed.
+    - Two journals are written: undo_serato_sync reverses the audio files and
+      undo_keep_serato_only_cues reverses the sync record. Name both, and
+      undo both to go back fully.
+    """
+    library, records, report = _two_way_report(use_apple_music_paths, True, database_path)
+    wanted = set(track_ids)
+    eligible = {i.track_id for i in report.items if i.status == two_way_report.NEEDS_CHOICE and i.track_id in wanted}
+    tracks = [t for t in library.tracks if t.trackId in eligible]
+    by_id = {t.trackId: t for t in tracks}
+    music = apple_library() if use_apple_music_paths else None
+    moved = (
+        library_reports.moved_file_paths(library_reports.find_missing_rekordbox_files(library.tracks, music))
+        if music
+        else None
+    )
+    plan = serato_sync.build_sync_plan(tracks, moved_files=moved)  # nothing protected: Rekordbox wins here
+    changes = plan.to_change
+    running = serato_sync.is_serato_running()
+    removed = sum(len(i.removed) for i in changes)
+    moved_count = sum(len(i.moved) for i in changes)
+    result = {
+        "dryRun": dry_run,
+        "cuesFrom": library.label,
+        "filesToChange": len(changes),
+        "notEligible": sorted(wanted - eligible),
+        "existingSeratoCuesRemoved": removed,
+        "existingSeratoCuesMoved": moved_count,
+        "filesSkipped": [{"title": i.title, "why": i.reason} for i in plan.with_status("skip")]
+        + [
+            {"title": t.trackTitle, "why": "Rekordbox has no cues for it; this never removes all of a track's Serato cues"}
+            for t in sorted((t for t in tracks if not t.cues), key=lambda t: t.trackId)
+        ],
+        "seratoIsRunning": running,
+        "timingNotVerified": [{"title": i.title, "artist": i.artist, "note": i.timing.note} for i in plan.flagged_timing],
+        "tracks": [
+            {
+                "trackId": i.track_id, "title": i.title, "artist": i.artist,
+                "removed": serato_sync.describe_times(i.removed),
+                "moved": [f"slot {s}: {format_time(old)} to {format_time(new)}" for s, old, new in i.moved],
+                "seratoNow": serato_sync.describe_times(i.before),
+                "afterSync": serato_sync.describe_times(i.after),
+            }
+            for i in changes[:25]
+        ],
+    }
+
+    if not changes:
+        result["summary"] = "No Serato file needs to change, and nothing was written or remembered."
+        return result
+
+    if dry_run:
+        result["summary"] = (
+            f"Would make Serato match Rekordbox on {len(changes)} track(s): removes {removed} Serato cue(s) and "
+            f"moves {moved_count}. Nothing has been written."
+            + (" Serato DJ Pro is running; quit it before applying." if running else "")
+        )
+        return result
+
+    if expected_files != len(changes):
+        raise ToolError(
+            f"This would change {len(changes)} files, but expected_files was {expected_files!r}. "
+            "Run a dry run, show the user the number, and pass it as expected_files."
+        )
+
+    outcome = serato_sync.apply_sync_plan(plan)
+    settled = {}
+
+    for item in outcome.verified:
+        record = settle.record_after_write(by_id[item.track_id], item.path)
+
+        if record is not None:
+            settled[item.track_id] = record
+
+    journal = sync_record.apply_changes(settled) if settled else None
+    result["filesWritten"] = len(outcome.verified)
+    result["filesThatFailedAndWereRestored"] = [
+        {"title": i.title, "file": str(i.path), "problem": why} for i, why in outcome.failed
+    ]
+    result["tracksRemembered"] = len(settled)
+    result["notRemembered"] = [i.title for i in outcome.verified if i.track_id not in settled]
+    result["audioJournal"] = str(outcome.journal)
+    result["recordJournal"] = str(journal) if journal else None
+    result["summary"] = (
+        f"Updated and verified {len(outcome.verified)} audio file(s)"
+        + (f"; {len(outcome.failed)} failed and were left as they were" if outcome.failed else "")
+        + f". Remembered {len(settled)} track(s) as in sync."
+        + (f" {len(result['notRemembered'])} still don't agree after the write and stay reported." if result["notRemembered"] else "")
+        + f" To reverse: undo_serato_sync (journal: {outcome.journal})"
+        + (f" and undo_keep_serato_only_cues (journal: {journal})." if journal else ".")
+    )
+    return result
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False
+    )
+)
+@translate_errors
+def undo_keep_serato_only_cues(journal: str | None = None, dry_run: bool = True) -> dict:
+    """Reverse a keep_serato_only_cues run: put CueBridge's sync record back as it was. No cue is changed.
+
+    `journal` is the path that run reported; by default the most recent one. A
+    track whose record has changed since is left alone. `dry_run` is true by
+    default; ask the user before calling it with dry_run=false.
+    """
+    path = Path(journal).expanduser() if journal else sync_record.latest_journal()
+
+    if path is None:
+        raise ToolError("There is no sync record journal to undo.")
+
+    outcome = sync_record.undo_changes(path, dry_run=dry_run)
+
+    return {
+        "dryRun": dry_run,
+        "journal": str(path),
+        "tracksRestored" if not dry_run else "tracksThatWouldBeRestored": len(outcome.restored),
+        "tracksAlreadyUndone": len(outcome.already_undone),
+        "tracksLeftAlone": list(outcome.left_alone),
+        "summary": (
+            f"{'Would restore' if dry_run else 'Restored'} the sync record for {len(outcome.restored)} track(s); "
+            f"{len(outcome.already_undone)} were already undone and {len(outcome.left_alone)} were left alone."
         ),
     }
 
@@ -164,6 +586,10 @@ def sync_cues_to_serato(
     Rekordbox wins: for every track that has cues in Rekordbox, the hot cues in
     the file's Serato tag are replaced by the Rekordbox hot cues (same slots),
     plus the memory cues in the free slots when include_memory_cues is true.
+    The one exception: Serato cues the user chose to keep only in Serato
+    (keep_serato_only_cues) stay where they are and no memory cue takes their
+    slot. If Rekordbox itself has a cue in such a slot, that track is skipped
+    (see skippedBecause) because the user has to choose.
     Positions get the timing correction for the file type. Tracks with no cues
     in Rekordbox are never touched. MP3 and WAV only.
 
@@ -195,8 +621,13 @@ def sync_cues_to_serato(
         if music
         else None
     )
+    # A damaged record raises: doubt about which cues are kept counts as "some are".
     plan = serato_sync.build_sync_plan(
-        library.tracks, track_ids=track_ids, include_memory_cues=include_memory_cues, moved_files=moved
+        library.tracks,
+        track_ids=track_ids,
+        include_memory_cues=include_memory_cues,
+        moved_files=moved,
+        protected=sync_record.kept_slots(sync_record.load_records()),
     )
 
     changes = plan.to_change
@@ -224,6 +655,7 @@ def sync_cues_to_serato(
             }
             for i in sorted(losing, key=lambda i: -len(i.removed))[:10]
         ],
+        "keptSeratoCuesLeftInPlace": sum(i.kept for i in plan.items if i.status != "skip"),
         "filesAlreadyUpToDate": len(plan.with_status("unchanged")),
         "filesSkipped": len(plan.with_status("skip")),
         "skippedBecause": dict(plan.skip_reasons),

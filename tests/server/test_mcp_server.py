@@ -71,6 +71,10 @@ class TestRegistration:
             "undo_rekordbox_review_playlists",
             "undo_rekordbox_cue_additions",
             "compare_cues",
+            "report_two_way_sync",
+            "keep_serato_only_cues",
+            "undo_keep_serato_only_cues",
+            "settle_two_way_choices_with_rekordbox",
             "audit_music_library",
             "analyze_beatgrid",
             "set_default_cue",
@@ -85,7 +89,8 @@ class TestRegistration:
 
         writers = (
             "set_default_cue", "copy_serato_cues_to_rekordbox", "duplicate_memory_cues_to_hot_cues",
-            "undo_rekordbox_cue_additions", "sync_cues_to_serato", "undo_serato_sync",
+            "undo_rekordbox_cue_additions", "sync_cues_to_serato", "undo_serato_sync", "keep_serato_only_cues",
+            "undo_keep_serato_only_cues", "settle_two_way_choices_with_rekordbox",
         )
 
         for name in writers:

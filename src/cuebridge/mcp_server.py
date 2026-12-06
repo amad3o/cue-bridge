@@ -49,7 +49,11 @@ from cuebridge.tools.reports import (
 )
 from cuebridge.tools.serato import (
     compare_cues,
+    keep_serato_only_cues,
+    report_two_way_sync,
+    settle_two_way_choices_with_rekordbox,
     sync_cues_to_serato,
+    undo_keep_serato_only_cues,
     undo_serato_sync,
 )
 
@@ -84,14 +88,18 @@ __all__ = [
     "fix_moved_files_in_rekordbox",
     "get_playlist_tracks",
     "get_track_cues",
+    "keep_serato_only_cues",
     "list_library_differences",
     "load_apple_music_library",
     "load_rekordbox_library",
     "report_stale_duplicates",
+    "report_two_way_sync",
     "search_tracks",
     "set_default_cue",
+    "settle_two_way_choices_with_rekordbox",
     "sync_cues_to_serato",
     "sync_playlists_to_rekordbox",
+    "undo_keep_serato_only_cues",
     "undo_rekordbox_cue_additions",
     "undo_rekordbox_file_fix",
     "undo_rekordbox_playlist_sync",

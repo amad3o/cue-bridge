@@ -1,6 +1,8 @@
 # CueBridge
 
-A personal MCP server that keeps one DJ library in step: **Apple Music** holds tracks and playlists, **Rekordbox** holds cues (and makes USB sets), **Serato** is for playing (its cues live in the audio files' tags). Claude Code and the built-in agent (`make agent`, OpenAI) are both clients of the same server.
+A personal MCP server that keeps one DJ library in step. **Apple Music** holds tracks and playlists. **Rekordbox** (which also makes USB sets) and **Serato** both hold cues and beatgrids; Serato keeps them in the audio files' tags. Claude Code and the built-in agent (`make agent`, OpenAI) are both clients of the same server.
+
+**Goal:** cues and beatgrids sync both ways, so a change made in either program reaches the other at the next sync, whichever one was used. **This isn't built yet** (`docs/ROADMAP.md`, section 15). Today cues go from Rekordbox to Serato, or from Serato only into tracks with no Rekordbox cue or loop, and no tool writes or syncs beatgrids. The rules below describe today's behaviour and apply until the code changes.
 
 Status, known issues, unverified behaviour and next steps are in `docs/ROADMAP.md`. It is long: read the part about your task before working on a feature, and update it afterwards. `README.md` explains setup and how a request flows through the app.
 

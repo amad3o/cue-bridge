@@ -111,6 +111,7 @@ class SyncItem:
     legacy_new_data: bytes | None = None
     memory_cues_without_slot: int = 0
     relocated_from: str | None = None  # the Rekordbox path, when the file was found elsewhere
+    kept: int = 0  # Serato cues left in place because the user chose to keep them only in Serato
 
     @property
     def removed(self) -> tuple[tuple[int, int], ...]:
@@ -174,6 +175,7 @@ def serato_cues_for(
     existing: dict[int, CueEntry],
     include_memory_cues: bool,
     default_color: str,
+    reserved: frozenset[int] = frozenset(),
 ) -> tuple[list[CueEntry], int]:
     """The Serato cues a Rekordbox track should have, and how many memory cues found no slot.
 
@@ -191,7 +193,7 @@ def serato_cues_for(
     overflow = 0
 
     if include_memory_cues:
-        result = plan_memory_to_hot(track.cues)
+        result = plan_memory_to_hot(track.cues, reserved=reserved)
         chosen += [(a.slot, a.cue) for a in result.assignments]
         overflow = len(result.overflow)
 
@@ -227,7 +229,11 @@ def _times(cues) -> tuple[tuple[int, int], ...]:
 
 
 def _plan_track(
-    track: Track, include_memory_cues: bool, default_color: str, moved_files: dict[str, str] | None = None
+    track: Track,
+    include_memory_cues: bool,
+    default_color: str,
+    moved_files: dict[str, str] | None = None,
+    protected: frozenset[int] = frozenset(),
 ) -> SyncItem:
     def skip(reason: str, **extra) -> SyncItem:
         return SyncItem(track.trackId, track.trackTitle, track.artist, path, "skip", reason, **extra)
@@ -263,11 +269,22 @@ def _plan_track(
         entries = decode_markers2(location.data)
         offset = refine_with_beat_grids(timing_offset(path), path, track.firstBeatMs)
         existing = {e.index: e for e in entries if isinstance(e, CueEntry)}
-        cues, without_slot = serato_cues_for(track, offset, existing, include_memory_cues, default_color)
+        keep = {slot: e for slot, e in existing.items() if slot in protected}
+        cues, without_slot = serato_cues_for(
+            track, offset, existing, include_memory_cues, default_color, reserved=protected
+        )
 
         if not cues:
             return skip("Rekordbox has no hot or memory cues to copy")
 
+        # Rekordbox now uses a slot the user kept for a Serato cue: not for this sync to decide.
+        clash = sorted({c.index for c in cues} & keep.keys())
+
+        if clash:
+            slots = ", ".join(str(s + 1) for s in clash)
+            return skip(f"Rekordbox has a cue in slot {slots}, which is kept for a Serato cue; needs a choice")
+
+        cues = cues + list(keep.values())
         before = _times(e for e in entries if isinstance(e, CueEntry))
         new_data = encode_markers2(replace_cues(entries, cues), size=location.length)
         legacy_new_data = encode_legacy(legacy_location.data, cues) if legacy_location else None
@@ -278,7 +295,7 @@ def _plan_track(
         track.trackId, track.trackTitle, track.artist, path, "unchanged",
         before=before, after=_times(cues), timing=offset, location=location,
         new_data=new_data, legacy_location=legacy_location, legacy_new_data=legacy_new_data,
-        memory_cues_without_slot=without_slot, relocated_from=relocated_from,
+        memory_cues_without_slot=without_slot, relocated_from=relocated_from, kept=len(keep),
     )
 
     return replace(item, status="change") if item.regions else item
@@ -291,8 +308,12 @@ def build_sync_plan(
     default_color: str = DEFAULT_COLOR,
     max_files: int = DEFAULT_MAX_FILES,
     moved_files: dict[str, str] | None = None,
+    protected: dict[str, frozenset[int]] | None = None,
 ) -> SyncPlan:
     """Work out, without changing anything, what the sync would do to each file.
+
+    `protected` maps a track ID to the Serato slots (0-7) the user chose to keep only in Serato (see
+    sync_record.kept_slots): those cues stay, and a Rekordbox cue wanting the slot skips the track.
 
     `moved_files` maps a track ID to the path of its file when it is no longer
     where Rekordbox says (see library_reports.moved_file_paths).
@@ -301,7 +322,11 @@ def build_sync_plan(
     candidates = [t for t in tracks if t.cues and (wanted is None or t.trackId in wanted)]
     loops = sum(1 for t in candidates for c in t.cues if c.cueType == "loop")
 
-    items = [_plan_track(t, include_memory_cues, default_color, moved_files) for t in candidates[:max_files]]
+    protected = protected or {}
+    items = [
+        _plan_track(t, include_memory_cues, default_color, moved_files, protected.get(t.trackId, frozenset()))
+        for t in candidates[:max_files]
+    ]
 
     return SyncPlan(tuple(items), loops_ignored=loops, not_planned=max(0, len(candidates) - max_files))
 

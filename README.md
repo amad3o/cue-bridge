@@ -1,26 +1,40 @@
 # CueBridge
 
-CueBridge keeps a DJ library in step across **Apple Music** (tracks and playlists), **Rekordbox** (cues and USB sets) and **Serato** (playing). It's an **MCP server**, so an AI assistant can read the libraries, compare them and carefully make changes. You can use it from Claude Code or from its own terminal agent. It's a personal tool, built around one setup.
+CueBridge keeps a DJ library in step across **Apple Music** (tracks and playlists), **Rekordbox** and **Serato** (both hold cues and beatgrids; Rekordbox also makes USB sets). The goal is that you can work in either program and a sync brings the other up to date. [That two-way sync isn't built yet](#the-goal-two-way-sync). It's an **MCP server**, so an AI assistant can read the libraries, compare them and carefully make changes. You can use it from Claude Code or from its own terminal agent. It's a personal tool, built around one setup.
 
 Your files stay on your machine, but whatever the assistant is shown (track names, file paths, playlists, cues) goes to its provider. The built-in agent uses **OpenAI**.
 
 ## What it does
 
-Early development, used on one real library. There are 29 tools; results are paged (at most 100 per call).
+Early development, used on one real library. There are 32 tools; results are paged (at most 100 per call).
 
 | Area | Tools |
 | --- | --- |
 | Check everything | `check_sync_status` (read-only: tracks, playlist contents, order and repeats, files, and cues, including cues only in Serato; says how to fix each difference) |
 | Read and search | `load_apple_music_library` (live from the Music app, or an XML), `get_playlist_tracks`, `load_rekordbox_library`, `search_tracks`, `get_track_cues`, `find_tracks_without_cues` (the last three read the live database, or a loaded XML export if it can't be read) |
-| Compare and audit | `compare_libraries`, `list_library_differences`, `find_missing_files`, `compare_cues`, `audit_music_library` |
+| Compare and audit | `compare_libraries`, `list_library_differences`, `find_missing_files`, `compare_cues`, `audit_music_library`, `report_two_way_sync` (where a two-way cue sync would stand; it can't copy cues) |
+| Two-way sync choices | `keep_serato_only_cues` (remembers cues that stay only in Serato; writes just CueBridge's own record, which `sync_cues_to_serato` reads and respects), `settle_two_way_choices_with_rekordbox` (answers "Rekordbox wins" for named tracks that need a choice: rewrites their Serato tags, then remembers them if they agree) |
 | Cues to Serato | `sync_cues_to_serato` writes Rekordbox's cues into MP3 and WAV tags; Rekordbox wins |
 | Cues in Rekordbox | `copy_serato_cues_to_rekordbox` (Serato's hot cues, only into tracks with none in Rekordbox; says what to check by hand if it used estimated timing), `set_default_cue` (hot cue A at 0:00 on tracks with no cue in Rekordbox, once their files are confirmed to have no Serato cues), `duplicate_memory_cues_to_hot_cues`. The first two can be limited to a few tracks for a trial |
 | Playlists | `sync_playlists_to_rekordbox` (updates existing playlists), `export_playlists_for_rekordbox` (XML import, for new tracks and playlists) |
 | Repairs | `fix_moved_files_in_rekordbox`, `report_stale_duplicates`, `create_review_playlists`, `clean_up_stale_duplicates` |
-| Undo | six `undo_*` tools, one for each writer above except the XML export |
+| Undo | seven `undo_*` tools, one for each writer above except the XML export |
 | Experimental | `analyze_beatgrid`: read-only BPM and first-beat estimate, not accurate enough yet to write grids from |
 
 Not built: merging Serato cues into tracks that already have Rekordbox cues, copying cue colors, names or loops from Serato, M4A, AIFF and FLAC cues (skipped), tag editing, and reading or writing Serato's playlists and crates. The [roadmap](docs/ROADMAP.md) has what's done, what's unverified in the real apps and what's next.
+
+## The goal: two-way sync
+
+Apple Music holds tracks and playlists. Cues and beatgrids should be the same in Rekordbox and Serato, whichever one you changed them in.
+
+| | Today | Goal |
+| --- | --- | --- |
+| Cues, Rekordbox to Serato | MP3 and WAV, no loops; Rekordbox wins | Additions, edits and deletions carry over |
+| Cues, Serato to Rekordbox | Hot cues only, into tracks with no Rekordbox cue or loop | Additions, edits and deletions carry over |
+| Beatgrids | Not written or synced | Sync both ways |
+| Changed in both | No detection; the direction you run decides what's possible | Reported for you to choose |
+
+The goal is a sync you run, not a live link: you close the app being written to, check the dry run and approve it. "The same" is limited to what both programs can store, and some things (such as loops, and timing on some MP3s) need rules or checks by hand. Hot cues come first and keep their slots; Rekordbox memory cues take the Serato slots left free by Rekordbox's hot cues and hot loops, as today's sync does by default. Memory cues that don't fit are reported. The plan is in the [roadmap](docs/ROADMAP.md), section 15.
 
 ## Setup
 
@@ -119,7 +133,7 @@ The screen turns events into state (`lib/state.ts`) and draws it: a spinner, a l
 
 ### Design choices
 
-- **Read live, keep no copy** of the library. Each fact has one owner: Apple Music for tracks and playlists, Rekordbox for cues.
+- **Read live, keep no copy** of the library. Apple Music owns tracks and playlists. For cues, the Rekordbox-to-Serato sync currently treats Rekordbox as the owner; two-way sync would replace that rule, and would need a saved record of the last sync (not a copy of the library).
 - **Only playlisted tracks matter** when comparing or transferring to Rekordbox.
 - **Edit the database, not the XML**, because an XML import can create a playlist but not update one.
 - **Never guess.** Tracks are matched by path, then file name, then title, artist and duration; unclear matches are only reported.

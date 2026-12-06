@@ -704,3 +704,45 @@ def test_a_streaming_track_is_skipped_with_a_clear_reason():
     plan = sync.build_sync_plan([rb_track(None, rb_cue()).model_copy(update={"filePath": "tidal:tracks:368603871"})])
 
     assert plan.items[0].status == "skip" and "streaming" in plan.items[0].reason
+
+
+class TestKeptSeratoCues:
+    """Cues the user chose to keep only in Serato survive the one-way sync."""
+
+    def serato_cues(self, path):
+        return {e.index: e.position_ms for e in read_markers2(path) if isinstance(e, CueEntry)}
+
+    def test_a_kept_cue_is_left_in_place_and_others_still_follow_rekordbox(self, audio):
+        # The fixture file has one cue in slot 0 at 500 ms.
+        plan = plan_for(audio, rb_cue(slot=1, ms=2000), protected={"1": frozenset({0})})
+        (item,) = plan.items
+
+        assert item.status == "change" and item.kept == 1 and item.removed == ()
+        sync.apply_sync_plan(plan)
+        assert self.serato_cues(audio) == {0: 500, 1: item.after[1][1]}
+
+    def test_without_protection_the_same_cue_is_removed(self, audio):
+        (item,) = plan_for(audio, rb_cue(slot=1, ms=2000)).items
+
+        assert item.removed == ((1, 500),)
+
+    def test_a_memory_cue_does_not_take_a_kept_slot(self, audio):
+        (item,) = plan_for(audio, rb_cue("memory", None, 3000), protected={"1": frozenset({0})}).items
+
+        assert [slot for slot, _ in item.after] == [1, 2]  # slot 1 (index 0) is the kept cue's
+
+    def test_a_rekordbox_cue_in_a_kept_slot_skips_the_track(self, audio):
+        (item,) = plan_for(audio, rb_cue(slot=0, ms=2000), protected={"1": frozenset({0})}).items
+
+        assert item.status == "skip" and "needs a choice" in item.reason
+        assert self.serato_cues(audio) == {0: 500}
+
+    def test_protection_only_applies_to_the_tracks_named(self, audio):
+        (item,) = plan_for(audio, rb_cue(slot=1, ms=2000), protected={"other": frozenset({0})}).items
+
+        assert item.removed == ((1, 500),)
+
+    def test_a_kept_slot_with_no_cue_in_the_file_changes_nothing(self, audio):
+        (item,) = plan_for(audio, rb_cue(slot=1, ms=2000), protected={"1": frozenset({5})}).items
+
+        assert item.kept == 0 and item.removed == ((1, 500),)

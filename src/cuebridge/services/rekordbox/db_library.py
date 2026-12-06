@@ -59,6 +59,7 @@ class DbLibrary:
     unknown_colors: list[tuple[str, int]] = field(default_factory=list)  # (track, colour index) left without a colour
     unverified_cues: list[tuple[str, int]] = field(default_factory=list)  # (track, cue kind) left out
     beat_grids_missing: int = 0  # tracks with cues whose beat grid couldn't be read
+    incomplete_tracks: set[str] = field(default_factory=set)  # IDs of tracks with a cue left out
 
 
 def read_first_beat_ms(analysis_path: str | None, share: Path = DEFAULT_SHARE) -> int | None:
@@ -116,6 +117,7 @@ def tracks_from_snapshot(
         by_content.setdefault(cue.content_id, []).append(cue)
 
     tracks, unknown, unverified, no_grid = [], [], [], 0
+    incomplete = set()
 
     for content in snapshot.contents:
         rows = sorted(by_content.get(content.id, []), key=lambda c: (c.position_ms, c.kind))
@@ -126,6 +128,7 @@ def tracks_from_snapshot(
 
             if cue is None:
                 unverified.append((content.title or content.id, row.kind))
+                incomplete.add(content.id)
                 continue
 
             cues.append(cue)
@@ -143,4 +146,4 @@ def tracks_from_snapshot(
             firstBeatMs=beat, durationMs=content.duration_ms, cues=cues,
         ))
 
-    return DbLibrary(tracks, {t.trackId: t for t in tracks}, unknown, unverified, no_grid)
+    return DbLibrary(tracks, {t.trackId: t for t in tracks}, unknown, unverified, no_grid, incomplete)

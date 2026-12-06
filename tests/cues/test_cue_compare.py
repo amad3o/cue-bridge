@@ -284,6 +284,41 @@ class TestTool:
         assert [t["title"] for t in only["tracks"]] == ["C2"]
         assert (page["total"], page["returned"], page["hasMore"]) == (3, 1, True)
 
+    def test_a_match_gets_a_short_row_and_the_rest_keep_their_detail(self, database):
+        from cuebridge import mcp_server as server
+
+        rows = {t["title"]: t for t in server.compare_cues(show="all", use_apple_music_paths=False)["tracks"]}
+
+        assert rows["C4"] == {"trackId": "c4", "title": "C4", "artist": "X", "status": "match", "cues": 1}
+        assert rows["C1"]["file"].endswith("one.wav") and rows["C1"]["differences"][0]["deltaMs"] == -600
+        assert rows["C2"]["file"].endswith("two.wav") and rows["C2"]["seratoCues"] == 1
+
+    def test_a_track_with_no_cues_gets_the_shortest_row(self, database):
+        from cuebridge import mcp_server as server
+
+        wav_without_cues = database["c4"].parent / "bare"
+        wav_without_cues.mkdir()
+        database["c2"].write_bytes(wav(wav_without_cues, name="bare.wav").read_bytes())
+
+        (row,) = [t for t in server.compare_cues(show="all", use_apple_music_paths=False)["tracks"] if t["trackId"] == "c2"]
+
+        assert row == {"trackId": "c2", "title": "C2", "artist": "X", "status": "no_cues"}
+
+    @pytest.mark.parametrize("offset,listed", [(0, 1), (1, 1), (99, 0)])
+    def test_the_summary_says_when_only_part_of_the_list_is_here(self, database, offset, listed):
+        from cuebridge import mcp_server as server
+
+        result = server.compare_cues(show="all", limit=1, offset=offset, use_apple_music_paths=False)
+
+        assert f"This result lists only {listed} of the 3 tracks asked for (from offset {offset})" in result["summary"]
+        # ahead of the longer advice, so it is still there when history trimming cuts a long summary
+        assert result["summary"].index("lists only") < result["summary"].index("sync_cues_to_serato")
+
+    def test_a_complete_list_has_no_such_notice(self, database):
+        from cuebridge import mcp_server as server
+
+        assert "lists only" not in server.compare_cues(show="all", use_apple_music_paths=False)["summary"]
+
     def test_a_bad_show_value_is_refused(self, database):
         from mcp.server.mcpserver.exceptions import ToolError
 

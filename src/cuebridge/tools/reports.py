@@ -7,6 +7,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from cuebridge.services.apple_music import live as apple_music_live
 from cuebridge.services.compare import sync_check
+from cuebridge.services.cues import sync_record
 from cuebridge.services.rekordbox import db as rekordbox_db
 from cuebridge.services.rekordbox.service import get_rekordbox_library
 from cuebridge.services.reports import library_audit, library_queries, library_reports
@@ -349,7 +350,9 @@ def check_sync_status(
     try:
         cues = read_cue_source("auto", database_path)
         moved = library_reports.moved_file_paths(library_reports.find_missing_rekordbox_files(cues.tracks, music))
-        inputs.serato_plan = serato_sync.build_sync_plan(cues.tracks, moved_files=moved)
+        inputs.serato_plan = serato_sync.build_sync_plan(
+            cues.tracks, moved_files=moved, protected=sync_record.kept_slots(sync_record.load_records())
+        )
         inputs.cues_from, inputs.cues_from_xml, inputs.cue_notes = cues.label, cues.from_xml, cues.notes
 
         if cues.playlisted is not None:
