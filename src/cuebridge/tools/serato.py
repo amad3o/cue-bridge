@@ -7,6 +7,8 @@ from mcp.types import ToolAnnotations
 
 from cuebridge.services.compare import cue_compare, two_way_report
 from cuebridge.services.cues import linked_journal, settle, sync_record
+from cuebridge.services.rekordbox import cue_edits
+from cuebridge.services.rekordbox import db as rekordbox_db
 from cuebridge.services.reports import library_reports
 from cuebridge.services.reports.library_queries import format_time
 from cuebridge.services.serato import sync as serato_sync
@@ -539,27 +541,33 @@ def settle_two_way_choices_with_rekordbox(
 )
 @translate_errors
 def undo_two_way_changes(journal: str | None = None, dry_run: bool = True) -> dict:
-    """Reverse a settle_two_way_choices_with_rekordbox run: the audio files' cue tags and the sync record, together.
+    """Reverse a settle_two_way_choices_with_rekordbox or sync_cues_both_ways run: Rekordbox's cues, the audio files'
+    cue tags and the sync record, together.
 
     `journal` is the path that run reported; by default the most recent one.
-    The sync record is put back first and the audio files after, so a failure
-    part-way leaves CueBridge remembering less, never more. A file whose tag was
-    changed again since (for example by Serato) is left alone, and so is a track
-    whose record changed since. `dry_run` is true by default; ask the user before
-    calling it with dry_run=false. Serato DJ Pro must be closed to apply.
+    The sync record is put back first, then the audio files, then Rekordbox, so
+    a failure part-way leaves CueBridge remembering less, never more. A file
+    whose tag was changed again since (for example by Serato) is left alone, and
+    so is a track whose cues or record changed since. `dry_run` is true by
+    default; ask the user before calling it with dry_run=false. Rekordbox and
+    Serato DJ Pro must both be closed to apply.
     """
     path = Path(journal).expanduser() if journal else linked_journal.latest()
 
     if path is None:
         raise ToolError("There is no two-way journal to undo.")
 
-    audio, record = linked_journal.read(path)
+    audio, record, rekordbox = linked_journal.read(path)
 
     if not dry_run and serato_sync.is_serato_running():
         raise ToolError("Serato DJ Pro is running. Quit it first; nothing was changed.")
 
+    if not dry_run and rekordbox and rekordbox_db.rekordbox_running():
+        raise ToolError("Rekordbox is running. Quit it first; nothing was changed.")
+
     records = sync_record.undo_changes(record, dry_run=dry_run) if record else None
     files = serato_sync.undo_sync(audio, dry_run=dry_run) if audio else None
+    database = cue_edits.undo_cue_edits(rekordbox, rekordbox_db.default_backend(), dry_run=dry_run) if rekordbox else None
     verb = "Would restore" if dry_run else "Restored"
     return {
         "dryRun": dry_run,
@@ -569,10 +577,14 @@ def undo_two_way_changes(journal: str | None = None, dry_run: bool = True) -> di
         "filesRestored": len(files.restored) if files else 0,
         "filesAlreadyOriginal": len(files.already_original) if files else 0,
         "filesLeftAlone": [{"file": f, "why": why} for f, why in files.skipped] if files else [],
+        "rekordboxTracksRestored": len(database.removed) if database else 0,
+        "rekordboxTracksLeftAlone": [{"track": t, "why": why} for t, why in database.skipped] if database else [],
         "summary": (
-            f"{verb} the sync record for {len(records.restored) if records else 0} track(s) and the cues in "
-            f"{len(files.restored) if files else 0} audio file(s); "
-            f"{(len(records.left_alone) if records else 0) + (len(files.skipped) if files else 0)} were left alone."
+            f"{verb} the sync record for {len(records.restored) if records else 0} track(s), the cues in "
+            f"{len(files.restored) if files else 0} audio file(s) and Rekordbox's cues on "
+            f"{len(database.removed) if database else 0} track(s); "
+            f"{(len(records.left_alone) if records else 0) + (len(files.skipped) if files else 0) + (len(database.skipped) if database else 0)} "
+            "were left alone."
         ),
     }
 

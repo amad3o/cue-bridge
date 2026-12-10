@@ -234,7 +234,10 @@ def _plan_track(
     default_color: str,
     moved_files: dict[str, str] | None = None,
     protected: frozenset[int] = frozenset(),
+    wanted: dict[int, int] | None = None,
 ) -> SyncItem:
+    """Plan one file. With `wanted` (Serato slot to ms), those exact cues are written instead of Rekordbox's."""
+
     def skip(reason: str, **extra) -> SyncItem:
         return SyncItem(track.trackId, track.trackTitle, track.artist, path, "skip", reason, **extra)
 
@@ -270,21 +273,26 @@ def _plan_track(
         offset = refine_with_beat_grids(timing_offset(path), path, track.firstBeatMs)
         existing = {e.index: e for e in entries if isinstance(e, CueEntry)}
         keep = {slot: e for slot, e in existing.items() if slot in protected}
-        cues, without_slot = serato_cues_for(
-            track, offset, existing, include_memory_cues, default_color, reserved=protected
-        )
 
-        if not cues:
-            return skip("Rekordbox has no hot or memory cues to copy")
+        if wanted is not None:
+            cues, without_slot, keep = _exact_cues(wanted, existing, default_color), 0, {}
+        else:
+            cues, without_slot = serato_cues_for(
+                track, offset, existing, include_memory_cues, default_color, reserved=protected
+            )
 
-        # Rekordbox now uses a slot the user kept for a Serato cue: not for this sync to decide.
-        clash = sorted({c.index for c in cues} & keep.keys())
+            if not cues:
+                return skip("Rekordbox has no hot or memory cues to copy")
 
-        if clash:
-            slots = ", ".join(str(s + 1) for s in clash)
-            return skip(f"Rekordbox has a cue in slot {slots}, which is kept for a Serato cue; needs a choice")
+            # Rekordbox now uses a slot the user kept for a Serato cue: not for this sync to decide.
+            clash = sorted({c.index for c in cues} & keep.keys())
 
-        cues = cues + list(keep.values())
+            if clash:
+                slots = ", ".join(str(s + 1) for s in clash)
+                return skip(f"Rekordbox has a cue in slot {slots}, which is kept for a Serato cue; needs a choice")
+
+            cues = cues + list(keep.values())
+
         before = _times(e for e in entries if isinstance(e, CueEntry))
         new_data = encode_markers2(replace_cues(entries, cues), size=location.length)
         legacy_new_data = encode_legacy(legacy_location.data, cues) if legacy_location else None
@@ -299,6 +307,37 @@ def _plan_track(
     )
 
     return replace(item, status="change") if item.regions else item
+
+
+def _exact_cues(wanted: dict[int, int], existing: dict[int, CueEntry], default_color: str) -> list[CueEntry]:
+    """The cues to write for exactly these slots and times; a slot that already has a cue keeps its color and name."""
+    return [
+        CueEntry(
+            index=slot, position_ms=ms,
+            color=existing[slot].color if slot in existing else default_color,
+            name=existing[slot].name if slot in existing else "",
+        )
+        for slot, ms in sorted(wanted.items())
+    ]
+
+
+def plan_exact_cues(
+    tracks: list[Track],
+    wanted: dict[str, dict[int, int]],
+    moved_files: dict[str, str] | None = None,
+    default_color: str = DEFAULT_COLOR,
+) -> SyncPlan:
+    """Plan writing exactly these cues (track ID to Serato slot and ms) into each track's file, and nothing else.
+
+    The two-way sync uses this: it has already worked out what each file should hold. Every other cue in the
+    tag is removed, and loops and other entries are left as they are. The same checks and writer apply as in the
+    one-way sync.
+    """
+    items = [
+        _plan_track(t, True, default_color, moved_files, wanted=wanted[t.trackId])
+        for t in tracks if t.trackId in wanted
+    ]
+    return SyncPlan(tuple(items), loops_ignored=0, not_planned=0)
 
 
 def build_sync_plan(

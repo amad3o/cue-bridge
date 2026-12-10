@@ -57,6 +57,7 @@ from cuebridge.tools.serato import (
     undo_serato_sync,
     undo_two_way_changes,
 )
+from cuebridge.tools.two_way import remember_agreed_cues, sync_cues_both_ways
 
 
 def main() -> None:
@@ -107,6 +108,8 @@ __all__ = [
     "undo_rekordbox_review_playlists",
     "undo_serato_sync",
     "undo_two_way_changes",
+    "remember_agreed_cues",
+    "sync_cues_both_ways",
     "undo_stale_duplicate_cleanup",
 ]
 

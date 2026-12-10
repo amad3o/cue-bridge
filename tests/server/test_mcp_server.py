@@ -83,6 +83,8 @@ class TestRegistration:
             "sync_cues_to_serato",
             "undo_serato_sync",
             "undo_two_way_changes",
+            "remember_agreed_cues",
+            "sync_cues_both_ways",
         }
 
     def test_only_the_writing_tools_are_marked_as_writing(self):
@@ -92,6 +94,7 @@ class TestRegistration:
             "set_default_cue", "copy_serato_cues_to_rekordbox", "duplicate_memory_cues_to_hot_cues",
             "undo_rekordbox_cue_additions", "sync_cues_to_serato", "undo_serato_sync", "keep_serato_only_cues",
             "undo_keep_serato_only_cues", "settle_two_way_choices_with_rekordbox", "undo_two_way_changes",
+            "remember_agreed_cues", "sync_cues_both_ways",
         )
 
         for name in writers:
