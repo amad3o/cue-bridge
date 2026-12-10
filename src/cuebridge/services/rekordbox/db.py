@@ -118,6 +118,10 @@ class Writer(Protocol):
     def restore_content(self, payload: dict) -> None: ...
     def copy_cues(self, from_content_id: str, to_content_id: str, cue_ids: list[str]) -> dict: ...
     def remove_copied_cues(self, to_content_id: str, token: dict) -> None: ...
+    def edit_cues(
+        self, content_id: str, adds: list[tuple[int, int]], moves: list[tuple[str, int]], removes: list[str]
+    ) -> dict: ...
+    def restore_cues(self, content_id: str, token: dict) -> None: ...
     def commit(self) -> None: ...
     def rollback(self) -> None: ...
     def close(self) -> None: ...
@@ -313,6 +317,71 @@ class PyrekordboxWriter:
         ]
 
         return self._store_cues(content_id, rows, json_stamp)
+
+    def edit_cues(
+        self, content_id: str, adds: list[tuple[int, int]], moves: list[tuple[str, int]], removes: list[str]
+    ) -> dict:
+        """Remove, move and add plain cues on one track. Returns what restore_cues needs to put it all back."""
+        rows = self._rows("djmdCue", "ContentID", content_id)
+        by_id = {str(r["ID"]): r for r in rows}
+        token = {"cueRows": rows, "contentCue": (self._rows("contentCue", "ContentID", content_id) or [None])[0]}
+
+        for cue_id in [*removes, *(cue_id for cue_id, _ in moves)]:
+            row = by_id.get(str(cue_id))
+
+            if row is None:
+                raise DatabaseError(f"Cue {cue_id} isn't on track {content_id}.")
+
+            if row["OutMsec"] not in (None, -1, 0):
+                raise DatabaseError(f"Cue {cue_id} is a loop, which this doesn't change.")
+
+        db_stamp, json_stamp = self._stamps()
+
+        for cue_id in removes:
+            self._sql('delete from "djmdCue" where "ID" = :i and "ContentID" = :c', i=cue_id, c=content_id)
+
+        for cue_id, ms in moves:
+            self._sql(
+                'update "djmdCue" set "InMsec" = :ms, "InFrame" = :f, "InMpegFrame" = 0, "InMpegAbs" = 0, '
+                '"updated_at" = :t where "ID" = :i and "ContentID" = :c',
+                ms=ms, f=int(ms * 0.15), t=db_stamp, i=cue_id, c=content_id,
+            )
+
+        existing = self._rows("contentCue", "ContentID", content_id)
+
+        if existing and (removes or moves):
+            entries = [
+                e for e in json.loads(existing[0]["Cues"] or "[]") if str(e.get("ID")) not in {str(r) for r in removes}
+            ]
+            new_ms = dict((str(cue_id), ms) for cue_id, ms in moves)
+
+            for entry in entries:
+                if str(entry.get("ID")) in new_ms:
+                    ms = new_ms[str(entry["ID"])]
+                    entry.update(InMsec=ms, InFrame=int(ms * 0.15), InMpegFrame=0, InMpegAbs=0, updated_at=json_stamp)
+
+            count = existing[0]["rb_cue_count"]
+            self._sql(
+                'update "contentCue" set "Cues" = :c, "rb_cue_count" = :n where "ID" = :i',
+                c=json.dumps(entries, separators=(",", ":")), n=len(entries) if count is not None else None,
+                i=existing[0]["ID"],
+            )
+
+        if adds:
+            added = self.add_cues(content_id, adds)
+            token["addedIds"] = added["cueIds"]
+
+        return token
+
+    def restore_cues(self, content_id: str, token: dict) -> None:
+        self._sql('delete from "djmdCue" where "ContentID" = :c', c=content_id)
+        self._sql('delete from "contentCue" where "ContentID" = :c', c=content_id)
+
+        for row in token["cueRows"]:
+            self._insert("djmdCue", row)
+
+        if token["contentCue"] is not None:
+            self._insert("contentCue", token["contentCue"])
 
     def remove_copied_cues(self, to_content_id: str, token: dict) -> None:
         for cue_id in token["cueIds"]:

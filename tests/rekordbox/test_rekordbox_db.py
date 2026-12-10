@@ -70,6 +70,23 @@ class FakeWriter:
 
         return {"cueIds": made}
 
+    def edit_cues(self, content_id, adds, moves, removes):
+        token = {"before": [c for c in self.state.get("cues", []) if c[0] == content_id]}
+        cues = self.state.get("cues", [])
+        moved = dict(moves)
+        cues = [c for c in cues if not (c[0] == content_id and c[3] in removes)]
+        cues = [[c[0], c[1], moved.get(c[3], c[2]), c[3]] if c[0] == content_id else c for c in cues]
+
+        for kind, ms in adds:
+            self.counter += 1
+            cues.append([content_id, kind, ms, f"added-{self.backend.runs}-{self.counter}"])
+
+        self.state["cues"] = cues
+        return token
+
+    def restore_cues(self, content_id, token):
+        self.state["cues"] = [c for c in self.state.get("cues", []) if c[0] != content_id] + token["before"]
+
     def remove_copied_cues(self, to_id, token):
         self.state["cues"] = [c for c in self.state["cues"] if not (c[0] == to_id and c[3] in token["cueIds"])]
 
