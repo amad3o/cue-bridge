@@ -18,7 +18,7 @@ Early development, used on one real library. There are 36 tools; results are pag
 | Cues in Rekordbox | `copy_serato_cues_to_rekordbox` (Serato's hot cues, only into tracks with none in Rekordbox; says what to check by hand if it used estimated timing), `set_default_cue` (hot cue A at 0:00 on tracks with no cue in Rekordbox, once their files are confirmed to have no Serato cues), `duplicate_memory_cues_to_hot_cues`. The first two can be limited to a few tracks for a trial |
 | Playlists | `sync_playlists_to_rekordbox` (updates existing playlists), `export_playlists_for_rekordbox` (XML import, for new tracks and playlists) |
 | Repairs | `fix_moved_files_in_rekordbox`, `report_stale_duplicates`, `create_review_playlists`, `clean_up_stale_duplicates` |
-| Undo | eight `undo_*` tools, one for each writer above except the XML export (`undo_two_way_changes` reverses a settle or two-way run: Rekordbox, files and record together) |
+| Undo | eight `undo_*` tools, one for each writer above except the XML export (`undo_two_way_changes` reverses a settle or two-way run: Rekordbox, files and record together, and for a two-way run also puts back the program you edited) |
 | Experimental | `analyze_beatgrid`: read-only BPM and first-beat estimate, not accurate enough yet to write grids from |
 
 Not built: merging Serato cues into tracks that already have Rekordbox cues, copying cue colors, names or loops from Serato, M4A, AIFF and FLAC cues (skipped), tag editing, and reading or writing Serato's playlists and crates. The [roadmap](docs/ROADMAP.md) has what's done, what's unverified in the real apps and what's next.

@@ -156,15 +156,28 @@ class TestTwoWaySync:
 
         preview = server.undo_two_way_changes(done["journal"])
         assert (preview["tracksRecordRestored"], preview["filesRestored"], preview["rekordboxTracksRestored"]) == (4, 2, 2)
+        assert (preview["alsoPutBackInRekordbox"], preview["alsoPutBackInSerato"]) == (2, 2)
+        assert db_cues(edited, "c1") == [(1, 1000), (2, 3000)] and read_cue_slots(edited["paths"]["c1"]) == {0: 1000, 1: 3000}
 
-        server.undo_two_way_changes(done["journal"], dry_run=False)
+        undone = server.undo_two_way_changes(done["journal"], dry_run=False)
 
-        assert db_cues(edited, "c1") == [(1, 1000), (2, 3000)]  # Rekordbox's own edits are back as they were before the run
-        assert db_cues(edited, "c2") == [(1, 1000)]
-        assert db_cues(edited, "c4") == [(1, 1000)]
-        assert read_cue_slots(edited["paths"]["c1"]) == {0: 1000} and read_cue_slots(edited["paths"]["c3"]) == {0: 1000, 1: 2000}
+        # Both programs are back to what they agreed on before: the edits that were carried across are gone from both.
+        assert (undone["alsoPutBackInRekordbox"], undone["alsoPutBackInSerato"], undone["otherProgramLeftAlone"]) == (2, 2, [])
+        for content in ("c1", "c2", "c3", "c4", "c5"):
+            assert db_cues(edited, content) == ([(1, 1000), (2, 2000)] if content == "c3" else [(1, 1000)])
+            assert read_cue_slots(edited["paths"][content]) == ({0: 1000, 1: 2000} if content == "c3" else {0: 1000})
+
         assert load_records() == records_before
         assert before["c5"] == edited["paths"]["c5"].read_bytes()
+        assert server.report_two_way_sync(show="all", use_apple_music_paths=False)["changes"] == 0
+        assert server.sync_cues_both_ways(use_apple_music_paths=False)["tracksToSync"] == 0
+
+        # The put-back is itself journalled, and can be undone by the same tool.
+        again = server.undo_two_way_changes(done["journal"], dry_run=False)
+        assert again["tracksRecordRestored"] == 0 and again["alsoPutBackInRekordbox"] == 0
+
+        server.undo_two_way_changes(undone["otherProgramJournal"], dry_run=False)
+        assert db_cues(edited, "c1") == [(1, 1000), (2, 3000)] and read_cue_slots(edited["paths"]["c2"]) == {0: 1000, 2: 4000}
 
     def test_it_needs_the_dry_runs_numbers_and_writes_nothing_otherwise(self, edited):
         db_before = edited["db"].read_bytes()
@@ -228,6 +241,33 @@ class TestTwoWaySync:
         assert done["tracksRemembered"] == 3
         assert read_cue_slots(edited["paths"]["c1"]) == {0: 1000, 1: 3000}
         assert edited["db"].read_text() != before
+
+
+class TestUndoOfACarriedEdit:
+    def test_a_cue_changed_since_the_run_is_left_alone_and_said_so(self, lib):
+        remember_all()
+        rewrite_serato(lib["tmp"], "four.wav", at(0, 1500))  # moved in Serato: carried into Rekordbox
+        done = server.sync_cues_both_ways(
+            dry_run=False, expected_tracks=1, expected_cue_changes=1, use_apple_music_paths=False
+        )
+        rewrite_serato(lib["tmp"], "four.wav", at(0, 9000))  # moved again in Serato afterwards
+
+        undone = server.undo_two_way_changes(done["journal"], dry_run=False)
+
+        assert undone["alsoPutBackInSerato"] == 0 and "changed since" in undone["otherProgramLeftAlone"][0]["why"]
+        assert read_cue_slots(lib["paths"]["c4"]) == {0: 9000}  # the later edit was not overwritten
+
+    def test_a_settle_run_does_not_put_the_other_program_back(self, lib):
+        edit_rekordbox(lib, lambda s: s["cues"].append(["c1", 2, 3000, "new"]))  # Rekordbox has a cue Serato lacks
+        done = server.settle_two_way_choices_with_rekordbox(
+            ["c1"], dry_run=False, expected_files=1, use_apple_music_paths=False
+        )
+        assert read_cue_slots(lib["paths"]["c1"]) == {0: 1000, 1: 3000}
+
+        undone = server.undo_two_way_changes(done["journal"], dry_run=False)
+
+        assert undone["alsoPutBackInRekordbox"] == 0 and db_cues(lib, "c1") == [(1, 1000), (2, 3000)]
+        assert read_cue_slots(lib["paths"]["c1"]) == {0: 1000}  # only the file was put back
 
 
 class TestTheLinkedJournal:

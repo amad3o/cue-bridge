@@ -17,8 +17,11 @@ PREFIX = "two-way"
 VERSION = 1
 
 
-def save(audio: Path | None, record: Path | None, rekordbox: Path | None = None) -> Path:
-    """Write a link to these journals (any may be None if that part wasn't written)."""
+def save(audio: Path | None, record: Path | None, rekordbox: Path | None = None, both_ways: bool = False) -> Path:
+    """Write a link to these journals (any may be None if that part wasn't written).
+
+    `both_ways` marks a run that carried edits between the programs: its undo also puts the other program back.
+    """
     directory = journal_dir()
     directory.mkdir(parents=True, exist_ok=True)
     stamp, counter = f"{datetime.now():%Y%m%d-%H%M%S}", 0
@@ -31,6 +34,7 @@ def save(audio: Path | None, record: Path | None, rekordbox: Path | None = None)
         "audio": str(audio) if audio else None,
         "record": str(record) if record else None,
         "rekordbox": str(rekordbox) if rekordbox else None,
+        "bothWays": both_ways,
     })
     return path
 
@@ -51,3 +55,11 @@ def read(path: Path) -> tuple[Path | None, Path | None, Path | None]:
         return tuple(Path(data[key]) if data.get(key) else None for key in ("audio", "record", "rekordbox"))
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise SyncRecordError(f"{path} isn't a readable two-way journal: {error!r}") from None
+
+
+def is_both_ways(path: Path) -> bool:
+    """Whether this run's undo should also put back the program the run didn't write."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("bothWays") is True
+    except (OSError, ValueError):
+        return False

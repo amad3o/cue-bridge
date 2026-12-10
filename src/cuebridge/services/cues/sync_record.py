@@ -12,7 +12,7 @@ the choice to keep cues in Serato (`apply_changes`), which is journalled and can
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -189,6 +189,8 @@ class UndoOutcome:
     restored: tuple[str, ...]  # track IDs put back as they were
     already_undone: tuple[str, ...]
     left_alone: tuple[str, ...]  # their record has changed since
+    # For each restored track: the record it had before the run and the one the run saved.
+    changes: dict[str, tuple[TrackRecord | None, TrackRecord | None]] = field(default_factory=dict)
 
 
 def undo_changes(journal: Path, dry_run: bool = True) -> UndoOutcome:
@@ -207,7 +209,7 @@ def undo_changes(journal: Path, dry_run: bool = True) -> UndoOutcome:
         raise SyncRecordError(f"{journal} isn't a readable sync record journal: {error!r}") from None
 
     records = load_records()
-    restored, already, left = [], [], []
+    restored, already, left, changes = [], [], [], {}
 
     for track_id, (before, after) in entries.items():
         current = records.get(track_id)
@@ -218,6 +220,7 @@ def undo_changes(journal: Path, dry_run: bool = True) -> UndoOutcome:
             left.append(track_id)
         else:
             restored.append(track_id)
+            changes[track_id] = (before, after)
 
             if before is None:
                 del records[track_id]
@@ -227,4 +230,4 @@ def undo_changes(journal: Path, dry_run: bool = True) -> UndoOutcome:
     if restored and not dry_run:
         save_records(records)
 
-    return UndoOutcome(tuple(restored), tuple(already), tuple(left))
+    return UndoOutcome(tuple(restored), tuple(already), tuple(left), changes)

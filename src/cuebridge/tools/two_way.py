@@ -143,7 +143,8 @@ def sync_cues_both_ways(
       back and agree; any track that doesn't stays reported and is finished by
       the next run.
     - One journal covers it all: undo_two_way_changes reverses Rekordbox, the
-      files and the record together.
+      files and the record together, and also puts back the program the user
+      edited, so after an undo both programs hold what they did before the edit.
 
     `track_ids` only narrows the run (an empty list means none).
     """
@@ -238,7 +239,8 @@ def sync_cues_both_ways(
     }
     record_journal = sync_record.apply_changes(settled) if settled else None
     linked = linked_journal.save(
-        audio.journal if audio else None, record_journal, rekordbox_result.journal if rekordbox_result else None
+        audio.journal if audio else None, record_journal, rekordbox_result.journal if rekordbox_result else None,
+        both_ways=True,
     )
     not_remembered = [s.title or s.track_id for s in run.included if s.track_id not in settled]
     result.update({

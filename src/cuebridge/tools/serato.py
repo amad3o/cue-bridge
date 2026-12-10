@@ -1,12 +1,13 @@
 """Serato: comparing Rekordbox's cues with Serato's, writing them into the audio files, and undo."""
 
+import json
 from pathlib import Path
 
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from cuebridge.services.compare import cue_compare, two_way_report
-from cuebridge.services.cues import linked_journal, settle, sync_record
+from cuebridge.services.cues import linked_journal, settle, sync_record, two_way_run, two_way_undo
 from cuebridge.services.rekordbox import cue_edits
 from cuebridge.services.rekordbox import db as rekordbox_db
 from cuebridge.services.reports import library_reports
@@ -15,6 +16,7 @@ from cuebridge.services.serato import sync as serato_sync
 from cuebridge.tools.common import (
     READ_ONLY,
     apple_library,
+    db_target,
     mcp,
     translate_errors,
 )
@@ -546,7 +548,12 @@ def undo_two_way_changes(journal: str | None = None, dry_run: bool = True) -> di
 
     `journal` is the path that run reported; by default the most recent one.
     The sync record is put back first, then the audio files, then Rekordbox, so
-    a failure part-way leaves CueBridge remembering less, never more. A file
+    a failure part-way leaves CueBridge remembering less, never more. For a
+    sync_cues_both_ways run it also puts back the program the user edited (for
+    example a cue deleted in Serato and carried to Rekordbox is restored in
+    both), so the two programs agree again; a cue that changed since is left
+    alone and reported under otherProgramLeftAlone. That put-back has its own
+    journal (otherProgramJournal), which this same tool can reverse. A file
     whose tag was changed again since (for example by Serato) is left alone, and
     so is a track whose cues or record changed since. `dry_run` is true by
     default; ask the user before calling it with dry_run=false. Rekordbox and
@@ -558,18 +565,36 @@ def undo_two_way_changes(journal: str | None = None, dry_run: bool = True) -> di
         raise ToolError("There is no two-way journal to undo.")
 
     audio, record, rekordbox = linked_journal.read(path)
+    both_ways = linked_journal.is_both_ways(path)
 
     if not dry_run and serato_sync.is_serato_running():
         raise ToolError("Serato DJ Pro is running. Quit it first; nothing was changed.")
 
-    if not dry_run and rekordbox and rekordbox_db.rekordbox_running():
+    if not dry_run and (rekordbox or both_ways) and rekordbox_db.rekordbox_running():
         raise ToolError("Rekordbox is running. Quit it first; nothing was changed.")
 
     records = sync_record.undo_changes(record, dry_run=dry_run) if record else None
+    # A run that carried an edit across: the program the user edited is put back too, not only the one it wrote.
+    reverts, left_alone = (
+        _plan_reverts(records, audio, rekordbox) if both_ways and records and records.changes and dry_run else ({}, [])
+    )
     files = serato_sync.undo_sync(audio, dry_run=dry_run) if audio else None
     database = cue_edits.undo_cue_edits(rekordbox, rekordbox_db.default_backend(), dry_run=dry_run) if rekordbox else None
+    reverted = None
+
+    if both_ways and records and records.changes and not dry_run:
+        reverts, left_alone = _plan_reverts(records, audio, rekordbox)
+        reverted = _apply_reverts(reverts)
+
     verb = "Would restore" if dry_run else "Restored"
+    other = {
+        "alsoPutBackInRekordbox": sum(1 for r in reverts.values() if r.edits),
+        "alsoPutBackInSerato": sum(1 for r in reverts.values() if r.serato is not None),
+        "otherProgramLeftAlone": [{"track": t, "why": why} for t, why in left_alone],
+        "otherProgramJournal": str(reverted) if reverted else None,
+    }
     return {
+        **other,
         "dryRun": dry_run,
         "journal": str(path),
         "tracksRecordRestored": len(records.restored) if records else 0,
@@ -585,8 +610,67 @@ def undo_two_way_changes(journal: str | None = None, dry_run: bool = True) -> di
             f"{len(database.removed) if database else 0} track(s); "
             f"{(len(records.left_alone) if records else 0) + (len(files.skipped) if files else 0) + (len(database.skipped) if database else 0)} "
             "were left alone."
+            + (
+                f" The program the edit was made in {'would also be' if dry_run else 'was also'} put back too: "
+                f"{other['alsoPutBackInRekordbox']} track(s) in Rekordbox, {other['alsoPutBackInSerato']} in Serato"
+                + (f"; {len(left_alone)} left alone because a cue changed since" if left_alone else "")
+                + (f" (to reverse that: undo_two_way_changes, journal {reverted})" if reverted else "")
+                + "."
+                if both_ways and (reverts or left_alone) else ""
+            )
         ),
     }
+
+
+def _journal_entries(path: Path | None, key: str) -> list[dict]:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))[key] if path else []
+    except (OSError, ValueError, KeyError):
+        return []
+
+
+def _plan_reverts(records, audio: Path | None, rekordbox: Path | None):
+    """What to change in the program a run did NOT write, for each track whose record is being put back."""
+    library = read_cue_source("database")
+    written_rekordbox = {e["contentId"] for e in _journal_entries(rekordbox, "tracks")}
+    written_files = {Path(e["path"]) for e in _journal_entries(audio, "entries")}
+    tracks = {t.trackId: t for t in library.tracks}
+    return two_way_undo.build_reverts(records.changes, tracks, written_rekordbox, written_files)
+
+
+def _apply_reverts(reverts) -> Path | None:
+    """Write those reverts (Rekordbox first, then Serato) and return a journal that undoes them, if any were written."""
+    if not reverts:
+        return None
+
+    library = read_cue_source("database")
+    tracks = {t.trackId: t for t in library.tracks}
+    db_path, backend = db_target(None), rekordbox_db.default_backend()
+    rekordbox_journal = audio_journal = None
+    edits = [
+        cue_edits.TrackEdits(i, tracks[i].trackTitle, tracks[i].artist, r.edits) for i, r in reverts.items() if r.edits
+    ]
+
+    if edits:
+        plan = two_way_run.plan_each(rekordbox_db.read_snapshot(db_path, backend), edits)
+
+        if plan.tracks:
+            rekordbox_journal = cue_edits.apply_edit_plan(
+                plan, db_path, backend, lambda fresh: two_way_run.plan_each(fresh, edits)
+            ).journal
+
+    wanted = {i: r.serato for i, r in reverts.items() if r.serato is not None}
+
+    if wanted:
+        plan = serato_sync.plan_exact_cues([tracks[i] for i in wanted], wanted)
+
+        if plan.to_change:
+            audio_journal = serato_sync.apply_sync_plan(plan).journal
+
+    if rekordbox_journal or audio_journal:
+        return linked_journal.save(audio_journal, None, rekordbox_journal)
+
+    return None
 
 
 @mcp.tool(
