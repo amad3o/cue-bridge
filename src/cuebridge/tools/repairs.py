@@ -132,7 +132,7 @@ def undo_rekordbox_file_fix(journal: str | None = None, dry_run: bool = True) ->
 
 @mcp.tool(annotations=READ_ONLY)
 @translate_errors
-def report_stale_duplicates(database_path: str | None = None, limit: int = 25) -> dict:
+def report_stale_duplicates(database_path: str | None = None, limit: int = 25, offset: int = 0) -> dict:
     """List Rekordbox tracks whose file is missing but whose real file Rekordbox already has under another row.
 
     Read-only. These are duplicates left behind when files were renamed. For
@@ -141,11 +141,18 @@ def report_stale_duplicates(database_path: str | None = None, limit: int = 25) -
     has no cue and no playlist entry that the good row lacks; "needs_merge"
     means it does, so removing it would lose something. Nothing is changed and
     this tool cannot remove anything. Needs the Apple Music library loaded.
+
+    Results are paged: `limit` (at most 100) and `offset`. When "hasMore" is
+    true, only part of the list is in "details"; say how many out of "pairs".
     """
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
     music = require_apple_library()
     snapshot = rekordbox_db.read_snapshot(db_target(database_path), rekordbox_db.default_backend())
     pairs = rekordbox_db.describe_duplicates(rekordbox_db.plan_relocations(snapshot, music), snapshot)
     pairs.sort(key=lambda p: (p.verdict, p.title or ""))
+
+    page = pairs[offset : offset + limit]
 
     def row(r) -> dict:
         return {"id": r.content_id, "hotCues": r.hot_cues, "memoryCues": r.memory_cues, "playlists": list(r.playlists)}
@@ -162,9 +169,9 @@ def report_stale_duplicates(database_path: str | None = None, limit: int = 25) -
                 "cuesOnlyOnBrokenRow": p.cues_only_on_broken,
                 "playlistsOnlyOnBrokenRow": list(p.playlists_only_on_broken),
             }
-            for p in pairs[: max(1, min(limit, 100))]
+            for p in page
         ],
-        "hasMore": len(pairs) > limit,
+        "hasMore": offset + len(page) < len(pairs),
     }
 
 

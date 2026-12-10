@@ -293,7 +293,7 @@ def create_review_playlists(
     - "CueBridge: check cues first": rows that hold cues their twin lacks. The
       user decides what to do with these.
     This only ADDS two playlists to master.db; no track, cue or other playlist is
-    changed, and CueBridge never deletes a track. Rekordbox must be closed to
+    changed, and this tool never deletes a track (clean_up_stale_duplicates is the one tool that removes rows). Rekordbox must be closed to
     write; backup, read-back verification (restoring the backup on any
     difference) and a journal work as in sync_playlists_to_rekordbox. Call it with
     dry_run=true first, show the user the numbers, then dry_run=false with

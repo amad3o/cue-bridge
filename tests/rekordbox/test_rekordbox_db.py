@@ -753,6 +753,53 @@ class TestStaleDuplicates:
         assert env["db"].read_bytes() == before
 
 
+class TestStaleDuplicatesPaging:
+    @pytest.fixture
+    def tool(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from cuebridge.tools import repairs
+
+        def row(name):
+            return SimpleNamespace(content_id=name, hot_cues=0, memory_cues=0, playlists=(), path="/gone")
+
+        pairs = [
+            SimpleNamespace(
+                verdict="safe_to_remove", title=f"T{i:03d}", artist="A", broken=row(f"b{i}"), good=row(f"g{i}"),
+                cues_only_on_broken=0, playlists_only_on_broken=(),
+            )
+            for i in range(150)
+        ]
+        monkeypatch.setattr(repairs, "require_apple_library", lambda: None)
+        monkeypatch.setattr(repairs, "db_target", lambda path: None)
+        monkeypatch.setattr(rd, "default_backend", lambda: None)
+        monkeypatch.setattr(rd, "read_snapshot", lambda *args: None)
+        monkeypatch.setattr(rd, "plan_relocations", lambda *args: None)
+        monkeypatch.setattr(rd, "describe_duplicates", lambda *args: list(pairs))
+        return repairs.report_stale_duplicates
+
+    def titles(self, result):
+        return [d["track"] for d in result["details"]]
+
+    def test_a_limit_above_the_cap_is_capped_and_says_more_is_left(self, tool):
+        result = tool(limit=500)
+
+        assert len(result["details"]) == 100 and result["pairs"] == 150
+        assert result["hasMore"] is True
+
+    def test_offset_gives_the_next_page_and_the_last_page_has_no_more(self, tool):
+        first, second = tool(limit=100), tool(limit=100, offset=100)
+
+        assert self.titles(second) == [f"T{i:03d}" for i in range(100, 150)]
+        assert not set(self.titles(first)) & set(self.titles(second))
+        assert second["hasMore"] is False
+
+    def test_an_offset_past_the_end_is_empty(self, tool):
+        result = tool(offset=500)
+
+        assert result["details"] == [] and result["hasMore"] is False
+
+
 class TestReviewPlaylists:
     @pytest.fixture
     def music(self, files):

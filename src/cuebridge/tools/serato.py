@@ -593,6 +593,11 @@ def sync_cues_to_serato(
     Positions get the timing correction for the file type. Tracks with no cues
     in Rekordbox are never touched. MP3 and WAV only.
 
+    Loops: Rekordbox loops are not copied ("loopsIgnored" counts them), and a
+    loop does not protect its slot. A Serato cue in a slot where Rekordbox has a
+    hot loop is therefore removed, and counted in the removed numbers, unless it
+    is one the user chose to keep. Loops that exist only in Serato are left alone.
+
     This edits the user's audio files, so be careful:
     - Call it with dry_run=true first (the default). It changes nothing and
       reports how many files would change, which are skipped and why, and which
