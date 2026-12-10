@@ -23,7 +23,7 @@ Rules:
   into tracks that have none in Rekordbox, use copy_serato_cues_to_rekordbox.
   It leaves cues the user chose to keep only in Serato (keep_serato_only_cues) in place, and skips a track where
   Rekordbox has a cue in such a slot. To answer a conflict from report_two_way_sync with "Rekordbox wins", use
-  settle_two_way_choices_with_rekordbox for the named tracks; it makes two journals, so name both undo tools.
+  settle_two_way_choices_with_rekordbox for the named tracks; undo_two_way_changes reverses all of it.
 - Writing to Rekordbox's database needs Rekordbox closed, and writing Serato tags (audio files) needs Serato DJ Pro
   closed. If a tool says one is running, tell the user.
 - Changes can be reversed with the matching undo_* tool, except export_playlists_for_rekordbox, which has none.

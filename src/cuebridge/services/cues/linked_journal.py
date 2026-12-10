@@ -1,0 +1,51 @@
+"""One journal that points at the journals of a two-way change, so a single undo can reverse all of it.
+
+A change can touch the audio files (the Serato writer's journal) and CueBridge's sync record (the record's journal).
+This file only links them; each keeps its own safeguards. The undo order matters: the record goes first, because a
+record that remembers less is always safe (the next report asks again), while a record that says "in sync" over a file
+that was put back would be wrong.
+"""
+
+import json
+from datetime import datetime
+from pathlib import Path
+
+from cuebridge.services.cues.sync_record import SyncRecordError, _write_json, journal_dir
+
+PREFIX = "two-way"
+VERSION = 1
+
+
+def save(audio: Path | None, record: Path | None) -> Path:
+    """Write a link to these journals (either may be None if that part wasn't written)."""
+    directory = journal_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    stamp, counter = f"{datetime.now():%Y%m%d-%H%M%S}", 0
+
+    while (path := directory / f"{PREFIX}-{stamp}-{counter:02d}.json").exists():
+        counter += 1
+
+    _write_json(path, {
+        "version": VERSION,
+        "audio": str(audio) if audio else None,
+        "record": str(record) if record else None,
+    })
+    return path
+
+
+def latest() -> Path | None:
+    files = sorted(journal_dir().glob(f"{PREFIX}-*.json"))
+    return files[-1] if files else None
+
+
+def read(path: Path) -> tuple[Path | None, Path | None]:
+    """The audio journal and the record journal this one links."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+
+        if data["version"] != VERSION:
+            raise SyncRecordError(f"{path} has a version this tool doesn't know.")
+
+        return tuple(Path(data[key]) if data[key] else None for key in ("audio", "record"))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise SyncRecordError(f"{path} isn't a readable two-way journal: {error!r}") from None

@@ -253,9 +253,63 @@ class TestTool:
 
         assert (done["filesWritten"], done["tracksRemembered"], done["notRemembered"]) == (1, 1, [])
         assert read_cue_slots(files["c2"]) == {0: 2000}
-        assert "undo_serato_sync" in done["summary"] and "undo_keep_serato_only_cues" in done["summary"]
+        assert "undo_two_way_changes" in done["summary"] and done["journal"]
         after = server.report_two_way_sync(use_apple_music_paths=False)
         assert (after["needsChoice"], after["agree"], after["tracksWithASyncRecord"]) == (0, 2, 1)
+
+    def test_one_undo_puts_back_the_file_and_the_record(self, files, monkeypatch):
+        from cuebridge import mcp_server as server
+        from cuebridge.services.serato import sync as serato_sync
+
+        monkeypatch.setattr(serato_sync, "is_serato_running", lambda: False)
+        state = json.loads(files["db"].read_text())
+        state["cues"].append(["c2", 1, 2000, "k3"])
+        files["db"].write_text(json.dumps(state))
+        before = files["c2"].read_bytes()
+        done = server.settle_two_way_choices_with_rekordbox(
+            ["c2"], dry_run=False, expected_files=1, use_apple_music_paths=False
+        )
+        assert files["c2"].read_bytes() != before and record_path().exists()
+
+        preview = server.undo_two_way_changes(done["journal"])
+
+        assert (preview["tracksRecordRestored"], preview["filesRestored"]) == (1, 1)
+        assert files["c2"].read_bytes() != before  # a preview changes nothing
+
+        undone = server.undo_two_way_changes(done["journal"], dry_run=False)
+
+        assert (undone["tracksRecordRestored"], undone["filesRestored"]) == (1, 1)
+        assert files["c2"].read_bytes() == before
+        assert server.report_two_way_sync(use_apple_music_paths=False)["tracksWithASyncRecord"] == 0
+
+    def test_the_undo_refuses_while_serato_is_running_and_changes_nothing(self, files, monkeypatch):
+        from mcp.server.mcpserver.exceptions import ToolError
+
+        from cuebridge import mcp_server as server
+        from cuebridge.services.serato import sync as serato_sync
+
+        monkeypatch.setattr(serato_sync, "is_serato_running", lambda: False)
+        state = json.loads(files["db"].read_text())
+        state["cues"].append(["c2", 1, 2000, "k3"])
+        files["db"].write_text(json.dumps(state))
+        done = server.settle_two_way_choices_with_rekordbox(
+            ["c2"], dry_run=False, expected_files=1, use_apple_music_paths=False
+        )
+        monkeypatch.setattr(serato_sync, "is_serato_running", lambda: True)
+
+        with pytest.raises(ToolError, match="Serato DJ Pro is running"):
+            server.undo_two_way_changes(done["journal"], dry_run=False)
+
+        assert record_path().exists()
+        assert server.report_two_way_sync(use_apple_music_paths=False)["tracksWithASyncRecord"] == 1
+
+    def test_undoing_with_no_journal_says_so(self, files):
+        from mcp.server.mcpserver.exceptions import ToolError
+
+        from cuebridge import mcp_server as server
+
+        with pytest.raises(ToolError, match="no two-way journal"):
+            server.undo_two_way_changes()
 
     def test_settling_needs_the_dry_runs_count(self, files, monkeypatch):
         from mcp.server.mcpserver.exceptions import ToolError

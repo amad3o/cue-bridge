@@ -6,7 +6,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from cuebridge.services.compare import cue_compare, two_way_report
-from cuebridge.services.cues import settle, sync_record
+from cuebridge.services.cues import linked_journal, settle, sync_record
 from cuebridge.services.reports import library_reports
 from cuebridge.services.reports.library_queries import format_time
 from cuebridge.services.serato import sync as serato_sync
@@ -437,9 +437,10 @@ def settle_two_way_choices_with_rekordbox(
       that isn't verified (CHECK BY HAND).
     - With their go-ahead, call it with dry_run=false and expected_files set to
       the dry run's filesToChange. Serato DJ Pro must be closed.
-    - Two journals are written: undo_serato_sync reverses the audio files and
-      undo_keep_serato_only_cues reverses the sync record. Name both, and
-      undo both to go back fully.
+    - It reports one "journal": undo_two_way_changes reverses the audio files
+      and the sync record together. (The two parts' own journals, audioJournal
+      and recordJournal, also work with undo_serato_sync and
+      undo_keep_serato_only_cues.) Name undo_two_way_changes and the journal.
     """
     library, records, report = _two_way_report(use_apple_music_paths, True, database_path)
     wanted = set(track_ids)
@@ -517,6 +518,8 @@ def settle_two_way_choices_with_rekordbox(
     ]
     result["tracksRemembered"] = len(settled)
     result["notRemembered"] = [i.title for i in outcome.verified if i.track_id not in settled]
+    linked = linked_journal.save(outcome.journal, journal) if outcome.journal or journal else None
+    result["journal"] = str(linked) if linked else None
     result["audioJournal"] = str(outcome.journal)
     result["recordJournal"] = str(journal) if journal else None
     result["summary"] = (
@@ -524,10 +527,54 @@ def settle_two_way_choices_with_rekordbox(
         + (f"; {len(outcome.failed)} failed and were left as they were" if outcome.failed else "")
         + f". Remembered {len(settled)} track(s) as in sync."
         + (f" {len(result['notRemembered'])} still don't agree after the write and stay reported." if result["notRemembered"] else "")
-        + f" To reverse: undo_serato_sync (journal: {outcome.journal})"
-        + (f" and undo_keep_serato_only_cues (journal: {journal})." if journal else ".")
+        + f" To reverse all of it: undo_two_way_changes (journal: {linked})."
     )
     return result
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False
+    )
+)
+@translate_errors
+def undo_two_way_changes(journal: str | None = None, dry_run: bool = True) -> dict:
+    """Reverse a settle_two_way_choices_with_rekordbox run: the audio files' cue tags and the sync record, together.
+
+    `journal` is the path that run reported; by default the most recent one.
+    The sync record is put back first and the audio files after, so a failure
+    part-way leaves CueBridge remembering less, never more. A file whose tag was
+    changed again since (for example by Serato) is left alone, and so is a track
+    whose record changed since. `dry_run` is true by default; ask the user before
+    calling it with dry_run=false. Serato DJ Pro must be closed to apply.
+    """
+    path = Path(journal).expanduser() if journal else linked_journal.latest()
+
+    if path is None:
+        raise ToolError("There is no two-way journal to undo.")
+
+    audio, record = linked_journal.read(path)
+
+    if not dry_run and serato_sync.is_serato_running():
+        raise ToolError("Serato DJ Pro is running. Quit it first; nothing was changed.")
+
+    records = sync_record.undo_changes(record, dry_run=dry_run) if record else None
+    files = serato_sync.undo_sync(audio, dry_run=dry_run) if audio else None
+    verb = "Would restore" if dry_run else "Restored"
+    return {
+        "dryRun": dry_run,
+        "journal": str(path),
+        "tracksRecordRestored": len(records.restored) if records else 0,
+        "tracksRecordLeftAlone": list(records.left_alone) if records else [],
+        "filesRestored": len(files.restored) if files else 0,
+        "filesAlreadyOriginal": len(files.already_original) if files else 0,
+        "filesLeftAlone": [{"file": f, "why": why} for f, why in files.skipped] if files else [],
+        "summary": (
+            f"{verb} the sync record for {len(records.restored) if records else 0} track(s) and the cues in "
+            f"{len(files.restored) if files else 0} audio file(s); "
+            f"{(len(records.left_alone) if records else 0) + (len(files.skipped) if files else 0)} were left alone."
+        ),
+    }
 
 
 @mcp.tool(

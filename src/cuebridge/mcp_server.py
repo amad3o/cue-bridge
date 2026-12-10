@@ -55,6 +55,7 @@ from cuebridge.tools.serato import (
     sync_cues_to_serato,
     undo_keep_serato_only_cues,
     undo_serato_sync,
+    undo_two_way_changes,
 )
 
 
@@ -105,6 +106,7 @@ __all__ = [
     "undo_rekordbox_playlist_sync",
     "undo_rekordbox_review_playlists",
     "undo_serato_sync",
+    "undo_two_way_changes",
     "undo_stale_duplicate_cleanup",
 ]
 
